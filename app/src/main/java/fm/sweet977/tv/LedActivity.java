@@ -109,6 +109,7 @@ public class LedActivity extends Activity {
     private JSONObject G = new JSONObject();
     private float g(String k, double d) { return (float) G.optDouble(k, d); }
     private TextView verLine;
+    private Fx fxView; private Light lightView; private boolean clearGlass = false, noGlow = false;
     private long lastCmdReport = 0;
     private String tvId() { String id = prefs.getString("tvId", ""); if (id.isEmpty()) { id = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 16); prefs.edit().putString("tvId", id).apply(); } return id; }
 
@@ -182,6 +183,7 @@ public class LedActivity extends Activity {
             Paint p = new Paint(); p.setShader(new RadialGradient(getWidth() / 2f, getHeight() / 2f, Math.max(getWidth(), getHeight()) * 0.75f, new int[]{0, 0, Color.argb(150, 0, 0, 0)}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
             cv.drawRect(0, 0, getWidth(), getHeight(), p); } };
         stage.addView(vignette, new FrameLayout.LayoutParams(-1, -1));
+        fxView = new Fx(this); stage.addView(fxView, new FrameLayout.LayoutParams(-1, -1)); // Studio → Effect (snow, stars…), behind the card
 
         card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setPadding((int) px(76), (int) px(56), (int) px(76), (int) px(64));
@@ -209,6 +211,7 @@ public class LedActivity extends Activity {
         video.setOnPreparedListener(new MediaPlayer.OnPreparedListener() { @Override public void onPrepared(MediaPlayer mp) { mp.setLooping(true); mp.setVolume(0, 0); } });
         video.setOnErrorListener(new MediaPlayer.OnErrorListener() { @Override public boolean onError(MediaPlayer mp, int a, int b) { shownVideo = ""; video.setVisibility(View.GONE); return true; } });
 
+        lightView = new Light(this); root.addView(lightView, new FrameLayout.LayoutParams(-1, -1)); // Developer → Light for the camera
         LinearLayout lock = new LinearLayout(this); lock.setGravity(Gravity.CENTER); lock.setBackgroundColor(Color.BLACK);
         lockLogo = new ImageView(this); lockLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         lock.setOrientation(LinearLayout.VERTICAL);
@@ -250,13 +253,14 @@ public class LedActivity extends Activity {
                 if (v.getAlpha() < 1) c.saveLayerAlpha(0, 0, v.getWidth(), v.getHeight(), (int) (v.getAlpha() * 255));
                 v.draw(c); c.restoreToCount(sc);
             }
+            if (clearGlass) { invalidateSelf(); return; }
             blur(snap, Math.max(1, Math.min(8, (int) g("blur", 3)))); invalidateSelf();
         }
         @Override public void draw(Canvas c) {
             android.graphics.Rect b = getBounds(); float r = px(g("radius", 56));
             clip.reset(); clip.addRoundRect(new android.graphics.RectF(b), r, r, android.graphics.Path.Direction.CW);
             c.save(); c.clipPath(clip);
-            if (snap != null) { c.save(); card.getMatrix().invert(inv); c.concat(inv); c.translate(-card.getLeft(), -card.getTop()); c.scale(D, D); c.drawBitmap(snap, 0, 0, pb); c.restore(); }
+            if (snap != null && !clearGlass) { c.save(); card.getMatrix().invert(inv); c.concat(inv); c.translate(-card.getLeft(), -card.getTop()); c.scale(D, D); c.drawBitmap(snap, 0, 0, pb); c.restore(); }
             pt.setColor(tint); c.drawRect(b, pt);
             pt.setShader(new LinearGradient(b.left, b.top, b.right, b.top + b.width() * 0.27f, new int[]{0, Color.argb(56, 255, 255, 255), 0}, new float[]{0.4f, 0.5f, 0.6f}, Shader.TileMode.CLAMP)); // the gloss
             c.drawRect(b, pt); pt.setShader(null); c.restore();
@@ -266,6 +270,17 @@ public class LedActivity extends Activity {
         }
         @Override public void setAlpha(int a) { } @Override public void setColorFilter(android.graphics.ColorFilter f) { }
         @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+    /** The light for the studio camera (Developer → LED screen): "Soften highlights" caps the brightest parts at a grey
+     *  (the darker of the two wins, like the website's darken layer), then "Brightness" lays black over everything evenly. */
+    static final class Light extends View {
+        int dim = 0, hi = 0; final Paint pd = new Paint(), ph = new Paint();
+        Light(android.content.Context c) { super(c); setVisibility(View.GONE); ph.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DARKEN)); }
+        void set(int d, int h) { if (d == dim && h == hi) return; dim = d; hi = h; setVisibility(d > 0 || h > 0 ? View.VISIBLE : View.GONE); invalidate(); }
+        @Override protected void onDraw(Canvas c) {
+            if (hi > 0 && Build.VERSION.SDK_INT >= 28) { int v = Math.round(255 * (1 - hi / 100f)); ph.setColor(Color.rgb(v, v, v)); c.drawRect(0, 0, getWidth(), getHeight(), ph); } // older TVs: see softHi()
+            if (dim > 0) { pd.setColor(Color.argb(Math.round(255 * dim / 100f), 0, 0, 0)); c.drawRect(0, 0, getWidth(), getHeight(), pd); }
+        }
     }
     /** The wipe: a band of light across the card (the website's shine), over the card's words too. */
     final class Wipe extends Drawable {
@@ -337,7 +352,7 @@ public class LedActivity extends Activity {
     private float motionSpeed = 1, motionSway = 110;
     private String lookSig = "";
     private void applyLook(JSONObject cs, JSONObject lk) {
-        String sig = cs.toString() + lk.toString() + G.toString(); if (sig.equals(lookSig)) return; lookSig = sig;
+        String sig = cs.toString() + lk.toString() + G.toString() + (feed != null ? String.valueOf(feed.optJSONObject("glass")) : ""); if (sig.equals(lookSig)) return; lookSig = sig;
         int bg = col(cs, "bg", Color.rgb(7, 4, 5)); acc = col(cs, "acc", Color.rgb(255, 22, 34)); ink = col(cs, "ink", Color.WHITE);
         stage.setBackgroundColor(bg);
         float go = g("glowOp", 0.9); int[] gc = {alpha(acc, (int) (255 * go)), alpha(col(cs, "b2", Color.rgb(165, 13, 23)), (int) (241 * go)), alpha(col(cs, "b3", Color.rgb(91, 7, 16)), (int) (227 * go))};
@@ -354,7 +369,8 @@ public class LedActivity extends Activity {
         GradientDrawable sheen = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{Color.argb(51, 255, 255, 255), Color.argb(10, 255, 255, 255), Color.argb(18, 255, 255, 255)});
         sheen.setCornerRadius(px(g("radius", 56))); sheen.setStroke((int) Math.max(1, px(1.6f)), Color.argb(46, 255, 255, 255));
         if (glass == null) glass = new Glass();
-        glass.tint = cardHex.isEmpty() ? Color.argb((int) g("tint", 72), 30, 6, 10) : alpha(col(cs, "card", Color.rgb(30, 6, 10)), 209);
+        double strength = feed != null && feed.optJSONObject("glass") != null ? feed.optJSONObject("glass").optDouble("strength", 100) : 100;
+        glass.tint = cardHex.isEmpty() ? Color.argb((int) g("tint", 72), 30, 6, 10) : alpha(col(cs, "card", Color.rgb(30, 6, 10)), (int) Math.round(209 * Math.max(0, Math.min(150, strength)) / 100));
         card.setBackground(new LayerDrawable(new Drawable[]{glass, sheen}));
         GradientDrawable pill = new GradientDrawable(); pill.setColor(alpha(acc, 230)); pill.setCornerRadius(px(60)); eye.setBackground(pill);
         eye.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND); eye.setElevation(px(16));
@@ -384,6 +400,34 @@ public class LedActivity extends Activity {
             lp.leftMargin = (int) px((float) (1920 * lk.optDouble("bgX", 39) / 100 - w / 2)); lp.topMargin = (int) px((float) (1080 * lk.optDouble("bgY", 33) / 100 - h / 2));
             bgPic.setLayoutParams(lp); bgPic.setAlpha((float) Math.max(0, Math.min(1, lk.optDouble("bgOp", 92) / 100)));
         }
+    }
+
+    /* Developer → LED screen: the light for the camera, the glass (blur, colour boost; the tint comes with the colours)
+       and Studio → Effect */
+    private void applyLightGlassFx(JSONObject j) {
+        JSONObject li = j.optJSONObject("light"), gl = j.optJSONObject("glass");
+        int dim = li == null ? 0 : (int) Math.max(0, Math.min(70, li.optDouble("dim", 0))), hi = li == null ? 0 : (int) Math.max(0, Math.min(45, li.optDouble("hi", 0)));
+        lightView.set(dim, hi); softHi(hi);
+        noGlow = li != null && li.optBoolean("noglow");
+        title.setShadowLayer(noGlow ? 0 : px(40), 0, noGlow ? 0 : px(26), noGlow ? 0 : Color.argb(140, 0, 0, 0));
+        eye.setElevation(noGlow ? 0 : px(16));
+        double blur = gl == null ? 34 : gl.optDouble("blur", 34), boost = gl == null ? 180 : gl.optDouble("boost", 180);
+        clearGlass = blur < 6; // 0 to 5: clear glass, the background as it is
+        if (glass != null) {
+            android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix(); cm.setSaturation((float) Math.max(0.3, Math.min(2.5, boost / 180.0)));
+            glass.pb.setColorFilter(Math.abs(boost - 180) < 1 ? null : new android.graphics.ColorMatrixColorFilter(cm)); glass.snap(); card.invalidate();
+        }
+        fxView.set(j.optString("fx", ""), j.optDouble("fxAmt", 60), small, k);
+    }
+
+    /** Android before 9 can't draw the "darker of the two" layer: there the screen's colours are pulled down a little
+     *  instead (the brightest parts the most), close to the same look on camera. */
+    private int softHiNow = -1;
+    private void softHi(int hi) {
+        if (Build.VERSION.SDK_INT >= 28 || hi == softHiNow) return; softHiNow = hi;
+        if (hi <= 0) { stage.setLayerType(View.LAYER_TYPE_NONE, null); return; }
+        float f = 1 - hi / 100f * 0.8f; android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix(new float[]{f, 0, 0, 0, 0, 0, f, 0, 0, 0, 0, 0, f, 0, 0, 0, 0, 0, 1, 0});
+        Paint lp = new Paint(); lp.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm)); stage.setLayerType(View.LAYER_TYPE_HARDWARE, lp);
     }
 
     /* ── the Updating screen ── */
@@ -433,6 +477,7 @@ public class LedActivity extends Activity {
         feedH = j.optString("h", ""); lastFull = lastFeedOk; feed = j;
         JSONObject cs = j.optJSONObject("colors"), lk = j.optJSONObject("look"); if (j.optJSONObject("g") != null) G = j.optJSONObject("g");
         applyLook(cs == null ? new JSONObject() : cs, lk == null ? new JSONObject() : lk);
+        applyLightGlassFx(j);
         big1.setText(j.optString("big", "97.7")); big2.setText(j.optString("big2", "FM"));
         String lg = j.optString("logo", "");
         if (!lg.equals(shownLogo)) { shownLogo = lg; picture(lg, 900, new Got() { @Override public void got(Bitmap b) { lockLogo.setImageBitmap(b); coverLogo.setImageBitmap(b); saveBrand(b); } }); }
@@ -559,6 +604,7 @@ public class LedActivity extends Activity {
                     if (x >= 1) { tws.remove(i--); if (t.end != null) t.end.run(); }
                 }
                 if (now - lastGlass > (small ? 200 : 140) && card.getVisibility() == View.VISIBLE) { lastGlass = now; glass.snap(); } // the frosted glass behind the card
+                if (fxView.on()) fxView.invalidate(); // the effect moves
                 if (lettersN > 0 && now - lettersT0 < lettersN * 38L + 700) title.invalidate(); // the letters coming in
                 if (wipeEvery > 0) { long per = (long) (wipeEvery * 1000), ph = now % per; float np = ph < 1500 ? -1.3f + 2.6f * (float) (0.5 - 0.5 * Math.cos(Math.PI * ph / 1500.0)) : -2f;
                     if (np != wipe.pos) { wipe.pos = np; card.invalidate(); } }
